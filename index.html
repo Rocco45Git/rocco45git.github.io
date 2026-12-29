@@ -17,6 +17,7 @@ button:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
 #dash{position:absolute;left:max(16px,env(safe-area-inset-left,0px));bottom:calc(14px + env(safe-area-inset-bottom,0px));display:flex;align-items:flex-end;gap:10px;pointer-events:none;text-shadow:0 1px 4px rgba(0,0,0,.8)}
 #speed{font:700 54px/1 "Barlow Condensed","Arial Narrow",sans-serif;font-variant-numeric:tabular-nums;min-width:2.1ch;text-align:right}
 #unit{color:var(--dim);font-weight:600;padding-bottom:7px}
+.manual #gear{font-size:52px}
 #prnds{font:700 15px/1 "Barlow Condensed","Arial Narrow",sans-serif;color:rgba(255,243,223,.55);padding-bottom:7px;white-space:nowrap}
 #prnds b{color:var(--amber);font-size:21px}
 #prnds[hidden]{display:none}
@@ -2727,7 +2728,7 @@ function leverModel(c){
 }
 function helmModel(c){
   const van=c.T.name==='van',p=c.local(.42,.9+(van?.22:0),c.T.st.wind[1]-.44);
-  const a=c.steer*5,t=.36,ca=Math.cos(a),sa=Math.sin(a),ct=Math.cos(t),st=Math.sin(t);
+  const a=c.wheelA??c.steer*5,t=.36,ca=Math.cos(a),sa=Math.sin(a),ct=Math.cos(t),st=Math.sin(t);
   const T=new Float32Array([1,0,0,0,0,ct,st,0,0,-st,ct,0,p[0],p[1],p[2],1]);
   const Z=new Float32Array([ca,-sa,0,0,sa,ca,0,0,0,0,1,0,0,0,0,1]);
   return mMul(c.model,mMul(T,Z));
@@ -3167,9 +3168,9 @@ function drawGate(p,c){
   const auto=trans==='auto',selector=xrS?auto:c.T.name==='compact'&&auto;
   if(!selector&&!xrS)return;
   const van=c.T.name==='van',base=c.local(.07,.67+(van?.22:0),c.T.st.wind[1]-.5),sx=sideSign(c);
-  const put=(ch,lit,dz)=>{
-    const g=glyph(ch,lit?20:21),x=base[0]+.085,y=base[1]+.2,z=base[2]+dz;
-    const M=new Float32Array([sx,0,0,0, 0,.45,.89,0, 0,.89,-.45,0, x,y,z,1]);
+  const put=(ch,lit,dz,dx=.085,size=1,y=base[1]+.2,z=base[2]+dz)=>{
+    const g=glyph(ch,lit?20:21),x=base[0]+dx;
+    const M=new Float32Array([sx*size,0,0,0, 0,.45*size,.89*size,0, 0,.89,-.45,0, x,y,z,1]);
     bindAttribs(p,g.buf,11,CAR_LAYOUT);
     gl.uniform3f(p.u.uPaint,.9,.9,.9);
     gl.uniformMatrix4fv(p.u.uModel,false,mMul(c.model,M));
@@ -3177,7 +3178,12 @@ function drawGate(p,c){
   };
   gl.uniform1f(p.u.uIn,1);
   if(selector)for(const ch of SELS)put(ch,ch===selState(c),SEL_FORE[ch]*.12);
-  else{const g=c.gear;put(g===-1?'R':g?String(g):'N',true,0);}
+  else{
+    const g=c.gear,now=g===-1?'R':g?String(g):'N';
+    [['1',-1,1],['2',-1,-1],['3',0,1],['4',0,-1],['5',1,1],['6',1,-1],['R',2,-1],['N',0,0]].forEach(([ch,s,f])=>put(ch,ch===now,f*.02,.17+s*sx*.05,1.25,base[1]+.21+f*.045));  /* stood up to face you */
+    /* the gear you're in, large, above the wheel */
+    put(now,true,0,.42-base[0],4,base[1]+.42,c.T.st.wind[1]-.3);
+  }
   gl.uniform3fv(p.u.uPaint,c.paint);
 }
 
@@ -3236,14 +3242,14 @@ function restLever(dt){
 function vrRig(){
   const c=player,van=c.T.name==='van',m=c.model;
   const u=V.norm([m[4],m[5],m[6]]),f=V.norm([m[8],m[9],m[10]]),r=V.norm(V.cross(f,u));
-  let O=c.toWorld([.40,van?1.5:1.21,van?.66:-.04]);
+  let O=c.toWorld([.40,van?1.5:1.21,van?.84:.14]); /* sat up toward the wheel */
   const at=p=>[0,1,2].map(i=>O[i]+r[i]*p[0]+u[i]*p[1]-f[i]*p[2]);
   O=at(V.mul(recentre,-1));
   const inv=new Float32Array([r[0],u[0],-f[0],0, r[1],u[1],-f[1],0, r[2],u[2],-f[2],0, -V.dot(r,O),-V.dot(u,O),V.dot(f,O),1]);
   return{r,u,f,at,inv};
 }
 function vrControls(frameX,rig,head,dt){
-  const c=player;let steer=0,thr=0,brk=0,held=false,hover=-1;
+  const c=player;let steer=0,thr=0,brk=0,held=false,hover=-1,turn=0,onIt=0;
   menu.dots=[];
   for(const src of xrS.inputSources){
     const h=hands[src.handedness],pad=src.gamepad;if(!h||!pad)continue;
@@ -3278,14 +3284,22 @@ function vrControls(frameX,rig,head,dt){
     if(pose){
       const p=pose.transform.position;h.m=new Float32Array(pose.transform.matrix);
       const pos=rig.at([p.x,p.y,p.z]),squeeze=b(1)>.5;
-      if(h.grab||!workBrake(src,h,pos,squeeze)){workLever(src,h,pos,squeeze);if(h.grab)held=true;}
-      if(!squeeze){h.was=false;h.brake=null;}
-    }else h.m=null;
+      if(!h.grab&&!h.brake&&workWheel(src,h,pos,squeeze)){turn+=h.wheel.turn;onIt++;}
+      else if(h.grab||!workBrake(src,h,pos,squeeze)){workLever(src,h,pos,squeeze);if(h.grab)held=true;}
+      if(!squeeze){h.was=false;h.brake=null;h.wheel=null;}
+    }else{h.m=null;h.wheel=null;}
   }
   menu.hover=hover;
   if(!held)restLever(dt);
   const v=Math.abs(c.vf||0),target=steer*.56/(1+v/17);
-  c.steer+=(target-c.steer)*Math.min(1,dt*10);
+  const max=.56/(1+v/17);
+  if(onIt){
+    c.wheelA=clamp(c.wheelA+turn/onIt,-2.2,2.2); /* about 125 degrees each way is full lock */
+    c.steer=c.wheelA/2.2*max;
+  }else{
+    c.steer+=(target-c.steer)*Math.min(1,dt*10);
+    if(c.wheelA!==undefined){c.wheelA+=(c.steer*5-c.wheelA)*Math.min(1,dt*9);if(Math.abs(c.wheelA-c.steer*5)<.02)c.wheelA=undefined;}
+  }
   c.thr=thr;c.brk=brk;c.hand=false;
 }
 /* hands: stored as the controller reports them and placed in the car at the moment of drawing,
@@ -3318,6 +3332,30 @@ function drawHands(p){
     bindAttribs(p,g.buf,11,CAR_LAYOUT);gl.uniformMatrix4fv(p.u.uModel,false,mMul(R,h.m));gl.drawArrays(gl.TRIANGLES,0,g.count);
   }
   gl.uniform3fv(p.u.uPaint,player.paint);
+}
+
+/* ---- hands on the wheel ---- */
+/* where a point sits on the wheel: across, up and out of its face */
+function onWheel(c,pos){
+  const van=c.T.name==='van',p=c.local(.42,.9+(van?.22:0),c.T.st.wind[1]-.44),t=.36,ct=Math.cos(t),st=Math.sin(t);
+  const F=mMul(c.model,new Float32Array([1,0,0,0, 0,ct,st,0, 0,-st,ct,0, p[0],p[1],p[2],1]));
+  const d=[pos[0]-F[12],pos[1]-F[13],pos[2]-F[14]];
+  return[0,4,8].map(i=>d[0]*F[i]+d[1]*F[i+1]+d[2]*F[i+2]);
+}
+function workWheel(src,hand,pos,squeeze){
+  const c=player,[x,y,z]=onWheel(c,pos),ang=Math.atan2(y,x);
+  if(!squeeze){hand.wheel=null;return false;}
+  if(!hand.was&&!hand.grab&&!hand.brake){
+    const r=Math.hypot(x,y);
+    if(r>.07&&r<.27&&Math.abs(z)<.13){
+      hand.wheel={last:ang,turn:0};hand.was=true;pulse(src,.35,30);
+      if(c.wheelA===undefined)c.wheelA=c.steer*5;
+    }
+  }
+  const w=hand.wheel;if(!w)return false;
+  /* the wheel turns by as much as the hand has gone round it */
+  w.turn=-Math.atan2(Math.sin(ang-w.last),Math.cos(ang-w.last));w.last=ang;
+  return true;
 }
 
 /* ---- handbrake lever beside the shifter ---- */
@@ -3453,7 +3491,7 @@ async function enterVR(){
     s.updateRenderState({baseLayer:xrLayer,depthNear:.05,depthFar:900});
     xrRef=await s.requestReferenceSpace('local');
     xrS=s;if(Math.abs(player.vf||0)<1)parkCar(player);menu.open=false;recentre=[0,0,0];xrLast=0;
-    s.addEventListener('end',()=>{xrS=null;hands.left={};hands.right={};W=H=0;last=performance.now();});
+    s.addEventListener('end',()=>{xrS=null;player.wheelA=undefined;hands.left={};hands.right={};W=H=0;last=performance.now();});
     s.requestAnimationFrame(xrFrame);
   }catch(e){fail('VR is blocked on this page');}
 }

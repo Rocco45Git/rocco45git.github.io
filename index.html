@@ -49,8 +49,7 @@ dd{margin:0}
 #tb{right:calc(max(16px,env(safe-area-inset-right,0px)) + 80px);bottom:126px}
 #th{right:max(16px,env(safe-area-inset-right,0px));bottom:100px;height:60px!important;width:60px!important;font-size:12px!important}
 .th{display:none}.touch .th{display:inline}
-#bUp,#bDown{display:none}
-.manual #bUp,.manual #bDown{display:block}
+#bUp,#bDown{display:block}
 #touch #bUp,#touch #bDown{width:56px;height:56px;font-size:24px}
 #touch #bUp{right:max(16px,env(safe-area-inset-right,0px));bottom:262px}
 #touch #bDown{right:calc(max(16px,env(safe-area-inset-right,0px)) + 66px);bottom:214px}
@@ -73,6 +72,7 @@ dd{margin:0}
     <button id="bCar">Car: Saloon (G)</button>
     <button id="bValve" hidden>Valve: open (X)</button>
     <button id="bVR">VR headset</button>
+    <button id="bPark">Parking brake (P)</button>
     <button id="bBox">Gearbox: auto (J)</button>
     <button id="bSwap">Swap car (F)</button>
     <button id="bPaint">Paint (B)</button>
@@ -2127,8 +2127,9 @@ function physics(c,dt){
   const sgn=vf>=0?1:-1,den=Math.max(Math.abs(vf),3);
   const af=Math.atan((vr+c.w*a)/den)-delta*sgn,ar=Math.atan((vr-c.w*b)/den);
   const Ff=clamp(-af*m*6.5,-mu,mu)*gripF;
-  const rearK=c.hand?.34:1;
+  const rearK=c.hand||c===player&&c.park?.34:1;
   const Fr=clamp(-ar*m*7.5,-mu,mu)*rearK*gripR;
+  const held=c===player&&c.park;
   const power=c.wrecked?0:clamp(1-c.zone.front*.3,.18,1)*(c===player?{saloon:135000,hatch:112000,van:118000,hot:122000,compact:190000}[c.T.name]:80000);
   let Fx=0;
   let pull_=1;
@@ -2155,10 +2156,10 @@ function physics(c,dt){
   if(c.thr>0)Fx+=c.thr*pull_*Math.min(m*6.2,power/Math.max(Math.abs(vf),6))*gripR;
   if(c.brk>0){
     /* on a flat screen the brake doubles as reverse; with a selector in your hand it only brakes */
-    if(c===player&&vf<.6&&!c.thr&&!xrS&&(trans==='manual'||sel==='D'||sel==='S'))Fx-=vf>-9?c.brk*m*3:0;
+    if(c===player&&vf<.6&&!c.thr&&!xrS&&(trans==='manual'&&c.gear!==0||sel==='D'||sel==='S'))Fx-=vf>-9?c.brk*m*3:0;
     else Fx-=sgn*c.brk*m*9.5*Math.min(1,Math.abs(vf));
   }
-  if(c.hand)Fx-=sgn*m*2.8*Math.min(1,Math.abs(vf));
+  if(c.hand||held)Fx-=sgn*m*5.5*Math.min(1,Math.abs(vf))*(env.rain?.8:1);
   Fx-=.42*vf*Math.abs(vf)+14*vf+(off?m*.9:0)*sgn*Math.min(1,Math.abs(vf))+(4-alive)*m*1.8*sgn*Math.min(1,Math.abs(vf));
   const low=clamp(Math.abs(vf)/4,0,1);
   const ax=Fx/m,ay=(Ff+Fr)/m*low;
@@ -2171,6 +2172,8 @@ function physics(c,dt){
     const vr2=c.vx*rx+c.vz*rz;c.vx-=rx*vr2*k;c.vz-=rz*vr2*k;
   }
   c.w*=Math.exp(-(c.wrecked?1.1:.35)*dt);
+  /* parking brake or P holds a slow car dead still, whatever the engine does */
+  if(c===player&&(c.park||trans==='auto'&&c.sel==='P')&&Math.hypot(c.vx,c.vz)<1.5){c.vx=c.vz=c.w=0;}
   if(c.hand&&Math.hypot(c.vx,c.vz)<1){c.vx*=.9;c.vz*=.9;c.w*=.9;}
   c.x+=c.vx*dt;c.z+=c.vz*dt;c.psi+=c.w*dt;
   /* suspension: heave, pitch, roll */
@@ -2191,6 +2194,11 @@ function physics(c,dt){
 /* ---- collisions ---- */
 let shake=0,slowT=0,hitFlash=0,slowMode='auto',msgT=0;
 const lurch={t:9,h:0};
+/* left as you'd find it: P, or in neutral with the parking brake on */
+function parkCar(c){
+  if(trans==='auto'){c.sel='P';c.park=false;}else{c.gear=0;c.park=true;}
+  c.autoG=1;
+}
 /* the gear the game picks in automatic; upshifts get rougher the harder the car is accelerating */
 function autoShift(c,vf){
   const mph=Math.max(0,vf)*2.237,was=c.autoG||1;
@@ -2438,7 +2446,7 @@ function swapInto(){
   if(!next){say('No other car nearby');return;}
   const i=traffic.indexOf(next),old=player;
   release(old);traffic[i]=old;player=next;cars[0]=next;cars[i+1]=old;
-  seatPlayer(next);say('Now driving the '+NAMES[next.T.name].toLowerCase());
+  seatPlayer(next);next.sel='D';next.park=false;next.gear=bandFor(Math.hypot(next.vx,next.vz)*2.237);old.park=false;say('Now driving the '+NAMES[next.T.name].toLowerCase());
 }
 function replacePlayer(style,paint){
   const old=player,s=roadS(old),d=clamp(lateral(old),-6,6),dir=Math.cos(old.psi-roadHeading(s))>=0?1:-1;
@@ -2449,7 +2457,9 @@ function replacePlayer(style,paint){
 }
 function nextModel(){
   const list=Object.keys(NAMES),style=list[(list.indexOf(player.T.name)+1)%list.length];
+  const still=Math.abs(player.vf||0)<1;
   replacePlayer(style,style==='compact'?LIGHTBLUE:player.paint===LIGHTBLUE?COLOURS[0]:player.paint);say(NAMES[style]);
+  if(still)parkCar(player);else{player.sel='D';player.park=false;}
 }
 function nextPaint(){
   const i=COLOURS.findIndex(p=>p.join()===player.paint.join());
@@ -2496,10 +2506,10 @@ function toggleSound(){audio.setOn(!audio.on);$('bSound').textContent='Sound: '+
 function repair(){
   const s=roadS(player),d=lateral(player)<0?(lateral(player)<-3.5?-5.25:-1.75):-1.75;
   for(const c of traffic)if(Math.abs(roadS(c)-s)<12&&Math.abs(lateral(c)-d)<3)spawnTraffic(c,150,300);
-  place(player,s,d,1,0);slowT=0;say('Repaired');
+  place(player,s,d,1,0);parkCar(player);slowT=0;say('Repaired');
 }
-function start(){if(started)return;started=true;$('start').hidden=true;$('wrap').classList.remove('idle');audio.start();say('Drive on the left');}
-const ACTIONS={c:nextCam,v:centreView,g:nextModel,f:swapInto,b:nextPaint,x:nextValve,n:nextTime,k:toggleRain,j:toggleBox,e:()=>shift(1),q:()=>shift(-1),t:nextSlow,m:toggleSound,r:repair};
+function start(){if(started)return;started=true;$('start').hidden=true;$('wrap').classList.remove('idle');audio.start();say(trans==='auto'?'In P: press E or + until D. Drive on the left':'Parking brake on: press P, then E for 1st');msgT=4;}
+const ACTIONS={c:nextCam,v:centreView,g:nextModel,f:swapInto,b:nextPaint,x:nextValve,n:nextTime,k:toggleRain,j:toggleBox,p:()=>setPark(!player.park),e:()=>shift(1),q:()=>shift(-1),t:nextSlow,m:toggleSound,r:repair};
 addEventListener('keydown',e=>{
   const k=e.key.toLowerCase();
   if(['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k)&&(started||k!==' '))e.preventDefault();
@@ -2510,7 +2520,7 @@ addEventListener('keydown',e=>{
 addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=false;});
 addEventListener('blur',()=>{for(const k in keys)keys[k]=false;});
 $('go').addEventListener('click',start);
-[['bCam',nextCam],['bView',centreView],['bCar',nextModel],['bSwap',swapInto],['bPaint',nextPaint],['bValve',nextValve],['bTime',nextTime],['bRain',toggleRain],['bBox',toggleBox],['bUp',()=>shift(1)],['bDown',()=>shift(-1)],['bSlow',nextSlow],['bSound',toggleSound],['bFix',repair]].forEach(([id,fn])=>$(id).addEventListener('click',e=>{fn();e.currentTarget.blur();}));
+[['bCam',nextCam],['bView',centreView],['bCar',nextModel],['bSwap',swapInto],['bPaint',nextPaint],['bValve',nextValve],['bTime',nextTime],['bRain',toggleRain],['bBox',toggleBox],['bPark',()=>setPark(!player.park)],['bUp',()=>shift(1)],['bDown',()=>shift(-1)],['bSlow',nextSlow],['bSound',toggleSound],['bFix',repair]].forEach(([id,fn])=>$(id).addEventListener('click',e=>{fn();e.currentTarget.blur();}));
 for(const id of['tl','tr','tg','tb','th']){
   const b=$(id),set=v=>{touch[id]=v;b.classList.toggle('on',v);};
   b.addEventListener('pointerdown',e=>{e.preventDefault();b.setPointerCapture(e.pointerId);set(true);});
@@ -2679,12 +2689,13 @@ function refreshBox(){
   $('wrap').classList.toggle('manual',trans==='manual');
 }
 function toggleBox(){
-  trans=trans==='auto'?'manual':'auto';player.gear=bandFor(Math.abs(player.vf||0)*2.237);refreshBox();
+  trans=trans==='auto'?'manual':'auto';
+  if(Math.abs(player.vf||0)<1)parkCar(player);else{player.gear=bandFor(Math.abs(player.vf||0)*2.237);player.sel='D';player.park=false;}refreshBox();
   say(trans==='manual'?'Manual: E up, Q down':'Automatic gearbox');
 }
 function shift(d){
   if(trans!=='manual'){selStep(d);return;}
-  const g=clamp((player.gear||1)+d,1,6);
+  const g=clamp((player.gear??1)+d,-1,6);
   if(g!==player.gear){player.gear=g;audio.tick();}
 }
 /* where each car's lever sits: the custom van has an automatic selector, the rest an H pattern */
@@ -2695,7 +2706,7 @@ function moveLever(c,dt){
   else if(c.T.name==='compact')fore=rev?.33:idle?1:-1;
   else if(rev){side=1.7;fore=-1;}
   else if(!idle){
-    const g=c===player?(trans==='manual'?c.gear||1:c.autoG||1):bandFor(mph);
+    const g=c===player?(trans==='manual'?Math.max(1,c.gear??1):c.autoG||1):bandFor(mph);
     side=Math.floor((g-1)/2)-1;fore=g%2?1:-1;
   }
   const L=c.lever||(c.lever={side:0,fore:0}),k=dt*9;
@@ -2763,7 +2774,7 @@ function drawModels(p,depth){
       bindAttribs(p,lv.buf,11,CAR_LAYOUT);
       gl.uniformMatrix4fv(p.u.uModel,false,leverModel(c));
       gl.drawArrays(gl.TRIANGLES,0,lv.count);
-      drawGate(p,c);drawHands(p);
+      drawGate(p,c);drawBrake(p,c);drawHands(p);
       gl.uniform1f(p.u.uIn,0);
       bindAttribs(p,wiper.buf,11,CAR_LAYOUT);
       for(const px of PIVOTS){
@@ -3050,11 +3061,11 @@ function hud(){
   const vf=player.vf||0,mph=Math.abs(vf)*2.237;
   $('speed').textContent=Math.round(mph);
   const manual=trans==='manual',auto_=player.T.name==='compact';
-  const g=manual?player.gear||1:player.autoG||1;
-  $('gear').textContent=vf<-.5?'R':manual?'M'+g:mph<1?(auto_?(player.thr>0?'D':'P'):'N'):(auto_?'D'+g:g);
+  const g=manual?Math.max(1,player.gear??1):player.autoG||1;
+  $('gear').textContent=!manual&&player.sel!=='D'&&player.sel!=='S'?player.sel:vf<-.5||manual&&player.gear===-1?'R':manual?(player.gear===0?'N':'M'+g):mph<1?(manual?'N':'D'):(auto_?'D'+g:g);
   const pr=$('prnds');pr.hidden=manual;
   if(!manual){const s=selState(player);if(pr.dataset.s!==s){pr.dataset.s=s;pr.innerHTML=[...SELS].map(ch=>ch===s?'<b>'+ch+'</b>':ch).join(' ');}}
-  const rpm=manual?900+Math.max(mph<8&&g===1?player.thr*2500:0,mph/GEARS[g]*5900)
+  const rpm=manual&&player.gear<1?900+player.thr*3500:manual?900+Math.max(mph<8&&g===1?player.thr*2500:0,mph/GEARS[g]*5900)
     :900+(mph<1?player.thr*2500:(mph-GEARS[g-1]*.6)/(GEARS[g]-GEARS[g-1]*.6)*5600);
   player.rpm=clamp(rpm,850,6800);
   const tuned=player.T.name==='compact';
@@ -3116,6 +3127,7 @@ function frame(now){
 resize();
 updateChunks(12,99);
 setup();
+parkCar(player);
 camPsi=player.psi;
 requestAnimationFrame(frame);
 /* ---------- headset mode (WebXR): sit in the driver's seat and work the lever by hand ---------- */
@@ -3231,44 +3243,184 @@ function vrRig(){
   return{r,u,f,at,inv};
 }
 function vrControls(frameX,rig,head,dt){
-  const c=player;let steer=0,thr=0,brk=0,hand=false,held=false;
+  const c=player;let steer=0,thr=0,brk=0,held=false,hover=-1;
+  menu.dots=[];
   for(const src of xrS.inputSources){
     const h=hands[src.handedness],pad=src.gamepad;if(!h||!pad)continue;
     const b=i=>pad.buttons[i]?pad.buttons[i].value:0,press=i=>{const n=b(i)>.5,p=n&&!h['b'+i];h['b'+i]=n;return p;};
-    const ax=pad.axes[2]||0;
+    const ax=pad.axes[2]||0,click=press(0);
+    /* pointing at the three lines or the open menu takes the trigger away from the pedals */
+    const aim=src.targetRaySpace&&frameX.getPose(src.targetRaySpace,xrRef);
+    let pointing=false;
+    if(aim){
+      const icon=hit(aim.transform.matrix,ICON),on=menu.open&&hit(aim.transform.matrix,PANEL);
+      if(icon){pointing=true;menu.dots.push(icon.p);if(click){menu.open=!menu.open;audio.tick();}}
+      else if(on){
+        pointing=true;menu.dots.push(on.p);
+        const items=menuItems(),rows=Math.ceil(items.length/2);
+        const i=Math.min(rows-1,Math.floor(on.v*rows))*2+(on.u<.5?0:1);
+        if(items[i]){hover=i;if(click)menuClick(items[i],head);if(!xrS)return;}
+      }
+    }
+    if(press(12))menu.open=!menu.open; /* the menu button, on browsers that pass it on */
     if(src.handedness==='right'){
-      thr=b(7)||b(0);
+      if(!pointing&&!menu.open)thr=b(0);
       if(press(4)&&head)recentre=[head.x,head.y,head.z];
       if(press(5))repair();
     }else{
-      brk=b(0);
+      if(!pointing&&!menu.open)brk=b(0);
       if(Math.abs(ax)>.12)steer=Math.sign(ax)*(Math.abs(ax)-.12)/.88;
-      hand=b(3)>.5;
+      if(press(3))setPark(!c.park);
       if(press(4))toggleBox();
       if(press(5))nextModel();
     }
     const pose=src.gripSpace&&frameX.getPose(src.gripSpace,xrRef);
     if(pose){
-      const p=pose.transform.position;h.pos=rig.at([p.x,p.y,p.z]);
-      workLever(src,h,h.pos,b(1)>.5);
-      if(h.grab)held=true;
-    }else h.pos=null;
+      const p=pose.transform.position;h.m=new Float32Array(pose.transform.matrix);
+      const pos=rig.at([p.x,p.y,p.z]),squeeze=b(1)>.5;
+      if(h.grab||!workBrake(src,h,pos,squeeze)){workLever(src,h,pos,squeeze);if(h.grab)held=true;}
+      if(!squeeze){h.was=false;h.brake=null;}
+    }else h.m=null;
   }
+  menu.hover=hover;
   if(!held)restLever(dt);
   const v=Math.abs(c.vf||0),target=steer*.56/(1+v/17);
   c.steer+=(target-c.steer)*Math.min(1,dt*10);
-  c.thr=thr;c.brk=brk;c.hand=hand;
+  c.thr=thr;c.brk=brk;c.hand=false;
 }
-/* a mitten-sized stand-in so you can see where your hands are */
+/* hands: stored as the controller reports them and placed in the car at the moment of drawing,
+   so they can't trail behind at speed, and they turn as your wrists turn */
+function handMesh(side){ /* side: 1 right, -1 left. Grip space: -y along the fingers, -z toward the thumb */
+  const d=[];
+  const box=(cx,cy,cz,hx,hy,hz,mat)=>{
+    for(let a=0;a<3;a++)for(const s of[-1,1]){
+      const n=[0,0,0];n[a]=s;
+      const q=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([u,v])=>{const p=[0,0,0];p[a]=s;p[(a+1)%3]=u;p[(a+2)%3]=v;return[cx+p[0]*hx,cy+p[1]*hy,cz+p[2]*hz];});
+      for(const k of[0,1,2,0,2,3])d.push(...q[k],...n,mat,0,...q[k]);
+    }
+  };
+  box(0,0,0,.016,.040,.040,0);                                   /* palm */
+  for(let f=0;f<4;f++){const z=-.029+f*.0195,len=[.033,.037,.035,.028][f];
+    box(-side*.004,-.040-len,z,.010,len,.0085,0);}                /* fingers */
+  box(-side*.016,-.014,-.052,.010,.030,.011,0);                   /* thumb */
+  box(0,.070,.004,.022,.032,.032,6);                              /* cuff */
+  return{buf:buffer(new Float32Array(d)),count:d.length/11};
+}
+const handMeshes={};
 function drawHands(p){
   if(!xrS)return;
-  const g=wiper.hand||(wiper.hand=leverMesh(true));
-  gl.uniform1f(p.u.uIn,1);
-  for(const h of[hands.left,hands.right]){
-    if(!h.pos)continue;
-    const M=new Float32Array([1.6,0,0,0, 0,.5,0,0, 0,0,1.6,0, h.pos[0],h.pos[1]-.12,h.pos[2],1]);
-    bindAttribs(p,g.buf,11,CAR_LAYOUT);gl.uniformMatrix4fv(p.u.uModel,false,M);gl.drawArrays(gl.TRIANGLES,0,g.count);
+  const rig=vrRig(),O=rig.at([0,0,0]),{r,u,f}=rig;
+  const R=new Float32Array([r[0],r[1],r[2],0, u[0],u[1],u[2],0, -f[0],-f[1],-f[2],0, O[0],O[1],O[2],1]);
+  gl.uniform1f(p.u.uIn,1);gl.uniform3f(p.u.uPaint,.55,.32,.22);
+  for(const side of['left','right']){
+    const h=hands[side];if(!h.m)continue;
+    const g=handMeshes[side]||(handMeshes[side]=handMesh(side==='right'?1:-1));
+    bindAttribs(p,g.buf,11,CAR_LAYOUT);gl.uniformMatrix4fv(p.u.uModel,false,mMul(R,h.m));gl.drawArrays(gl.TRIANGLES,0,g.count);
   }
+  gl.uniform3fv(p.u.uPaint,player.paint);
+}
+
+/* ---- handbrake lever beside the shifter ---- */
+function brakePose(c){
+  const van=c.T.name==='van',base=[.17,.63+(van?.22:0),c.T.st.wind[1]-.82],a=c.park?.7:1.3,ca=Math.cos(a),sa=Math.sin(a);
+  const M=mMul(c.model,new Float32Array([1,0,0,0, 0,ca,sa,0, 0,-sa,ca,0, base[0],base[1],base[2],1]));
+  return{M,base:[M[12],M[13],M[14]],knob:[M[4]*.24+M[12],M[5]*.24+M[13],M[6]*.24+M[14]]};
+}
+function drawBrake(p,c){
+  bindAttribs(p,stick.buf,11,CAR_LAYOUT);gl.uniform1f(p.u.uIn,1);
+  gl.uniformMatrix4fv(p.u.uModel,false,brakePose(c).M);gl.drawArrays(gl.TRIANGLES,0,stick.count);
+}
+function setPark(on){
+  if(!!player.park===on)return;
+  player.park=on;audio.tick();say(on?'Parking brake on':'Parking brake off');
+}
+/* grab it and lift to set, push down to release */
+function workBrake(src,hand,pos,squeeze){
+  const c=player,b=brakePose(c);
+  if(!squeeze){hand.brake=null;return false;}
+  const height=V.dot(V.sub(pos,b.base),V.norm([c.model[4],c.model[5],c.model[6]]));
+  if(!hand.was&&Math.hypot(...V.sub(pos,b.knob))<.13){hand.brake={y:height};hand.was=true;pulse(src,.4,30);}
+  if(!hand.brake)return false;
+  const d=height-hand.brake.y;
+  if(Math.abs(d)>.035){const on=d>0;if(!!c.park!==on){setPark(on);pulse(src,.9,60);}hand.brake.y=height;}
+  return true;
+}
+
+/* ---- the three-lines button and its menu, pointed at and clicked with a trigger ---- */
+const MENU_IDS=['bTime','bRain','bCar','bSwap','bPaint','bValve','bBox','bSlow','bSound','bFix','park','seat','exit','close'];
+const PANEL={x:0,y:-.04,z:-.6,w:.56,h:.46},ICON={x:-.26,y:-.14,z:-.55,w:.065,h:.065};
+const menu={open:false,hover:-1,dots:[],key:''};
+function menuLabel(id){
+  if(id==='park')return'Parking brake: '+(player.park?'on':'off');
+  if(id==='seat')return'Reset seat';if(id==='exit')return'Exit VR';if(id==='close')return'Close menu';
+  return $(id).textContent.replace(/ \([^)]*\)$/,'');
+}
+const menuItems=()=>MENU_IDS.filter(id=>id!=='bValve'||!$(id).hidden);
+function menuClick(id,head){
+  if(id==='park')setPark(!player.park);
+  else if(id==='seat'){if(head)recentre=[head.x,head.y,head.z];}
+  else if(id==='exit')xrS.end();
+  else if(id==='close')menu.open=false;
+  else $(id).click();
+  audio.tick();
+}
+/* where a controller's ray crosses a flat panel facing the seat: u,v from the top left */
+function hit(ray,q){
+  const m=ray,dz=-m[10];if(dz>-.05)return null;
+  const t=(q.z+recentre[2]-m[14])/dz;if(t<0)return null;
+  const x=m[12]-m[8]*t-recentre[0],y=m[13]-m[9]*t-recentre[1];
+  const u=(x-q.x)/q.w+.5,v=.5-(y-q.y)/q.h;
+  return u<0||u>1||v<0||v>1?null:{u,v,p:[x+recentre[0],y+recentre[1],q.z+recentre[2]]};
+}
+let ui=null;
+function uiSetup(){
+  const prog=program(`attribute vec2 aPos;uniform mat4 uM;varying vec2 v;void main(){v=vec2(aPos.x+.5,.5-aPos.y);gl_Position=uM*vec4(aPos,0.0,1.0);}`,
+    `precision mediump float;uniform sampler2D uTex;varying vec2 v;void main(){vec4 c=texture2D(uTex,v);if(c.a<.05)discard;gl_FragColor=c;}`);
+  const quad=buffer(new Float32Array([-.5,-.5,.5,-.5,.5,.5,-.5,-.5,.5,.5,-.5,.5]));
+  const sheet=(w,h)=>{
+    const cv=document.createElement('canvas');cv.width=w;cv.height=h;
+    const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);
+    for(const [k,val] of[[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,k,val);
+    const up=()=>{gl.bindTexture(gl.TEXTURE_2D,t);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,cv);};
+    return{g:cv.getContext('2d'),t,up,w,h};
+  };
+  const icon=sheet(128,128),panel=sheet(768,632),dot=sheet(32,32);
+  let g=icon.g;g.fillStyle='rgba(20,16,12,.85)';g.fillRect(0,0,128,128);g.fillStyle='#fff3df';for(const y of[34,60,86])g.fillRect(26,y,76,11);icon.up();
+  g=dot.g;g.fillStyle='#ffb547';g.beginPath();g.arc(16,16,13,0,7);g.fill();dot.up();
+  return{prog,quad,icon,panel,dot};
+}
+function drawPanel(){
+  const items=menuItems(),labels=items.map(menuLabel),key=labels.join()+menu.hover;
+  if(key===menu.key)return;menu.key=key;
+  const s=ui.panel,g=s.g;
+  g.clearRect(0,0,s.w,s.h);g.fillStyle='rgba(20,16,12,.93)';g.fillRect(0,0,s.w,s.h);
+  g.textAlign='center';g.textBaseline='middle';g.font='600 27px sans-serif';
+  const rows=Math.ceil(items.length/2),ch=s.h/rows;
+  labels.forEach((t,i)=>{
+    const x=(i%2)*s.w/2,y=Math.floor(i/2)*ch;
+    g.fillStyle=i===menu.hover?'#ffb547':'rgba(255,243,223,.12)';g.fillRect(x+8,y+6,s.w/2-16,ch-12);
+    g.fillStyle=i===menu.hover?'#1a120a':'#fff3df';g.fillText(t,x+s.w/4,y+ch/2,s.w/2-28);
+  });
+  s.up();
+}
+/* drawn straight onto each eye after the grade, so the text stays crisp */
+function drawUI(view,target){
+  if(!ui)ui=uiSetup();
+  if(menu.open)drawPanel();
+  gl.bindFramebuffer(gl.FRAMEBUFFER,target.fb);gl.viewport(target.x,target.y,target.w,target.h);
+  gl.disable(gl.DEPTH_TEST);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+  gl.useProgram(ui.prog.p);bindAttribs(ui.prog,ui.quad,2,[['aPos',2,0]]);
+  const vp=mMul(view.projectionMatrix,view.transform.inverse.matrix);
+  const put=(sheet,x,y,z,w,h)=>{
+    tex(0,sheet.t);gl.uniform1i(ui.prog.u.uTex,0);
+    gl.uniformMatrix4fv(ui.prog.u.uM,false,mMul(vp,new Float32Array([w,0,0,0, 0,h,0,0, 0,0,1,0, x,y,z,1])));
+    gl.drawArrays(gl.TRIANGLES,0,6);
+  };
+  const at=(sheet,q)=>put(sheet,q.x+recentre[0],q.y+recentre[1],q.z+recentre[2],q.w,q.h);
+  at(ui.icon,ICON);
+  if(menu.open)at(ui.panel,PANEL);
+  for(const p of menu.dots)put(ui.dot,p[0],p[1],p[2]+.002,.012,.012);
+  gl.disable(gl.BLEND);
 }
 function xrFrame(t,frameX){
   const s=frameX.session;s.requestAnimationFrame(xrFrame);
@@ -3279,12 +3431,14 @@ function xrFrame(t,frameX){
   updateChunks(roadS(player),1);
   advance(real);
   rig=vrRig();
+  if(!xrS)return;
   pose.views.forEach((view,i)=>{
     const vp_=xrLayer.getViewport(view);
     sizeTo(vp_.width,vp_.height);
     const e=view.transform.position,head=rig.at([e.x,e.y,e.z]);
     render(real,{i,pos:head,view:mMul(view.transform.inverse.matrix,rig.inv),proj:view.projectionMatrix,
       target:{fb:xrLayer.framebuffer,x:vp_.x,y:vp_.y,w:vp_.width,h:vp_.height}});
+    drawUI(view,{fb:xrLayer.framebuffer,x:vp_.x,y:vp_.y,w:vp_.width,h:vp_.height});
   });
 }
 async function enterVR(){
@@ -3298,8 +3452,8 @@ async function enterVR(){
     xrLayer=new XRWebGLLayer(s,gl,{antialias:false,framebufferScaleFactor:.8});
     s.updateRenderState({baseLayer:xrLayer,depthNear:.05,depthFar:900});
     xrRef=await s.requestReferenceSpace('local');
-    xrS=s;player.sel='D';recentre=[0,0,0];xrLast=0;
-    s.addEventListener('end',()=>{xrS=null;if(!(player.gear>0))player.gear=1;hands.left={};hands.right={};W=H=0;last=performance.now();});
+    xrS=s;if(Math.abs(player.vf||0)<1)parkCar(player);menu.open=false;recentre=[0,0,0];xrLast=0;
+    s.addEventListener('end',()=>{xrS=null;hands.left={};hands.right={};W=H=0;last=performance.now();});
     s.requestAnimationFrame(xrFrame);
   }catch(e){fail('VR is blocked on this page');}
 }

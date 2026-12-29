@@ -1950,12 +1950,13 @@ const audio={
   pop(v){this.burst('lowpass',650,4,.35+v*.45,.07);this.burst('bandpass',150,6,v*.5,.12);},
   engine(rpm,load,speed,skidding,valve){
     if(!this.ctx)return;
-    const t=this.ctx.currentTime,f=28+rpm*.022;
+    const t=this.ctx.currentTime,f=22+rpm*.038,rev=clamp((rpm-900)/5600,0,1);
+    const cut=rpm>6450&&load>.3&&(t*14)%1<.45?.3:1; /* bouncing off the limiter: change up */
     for(const [o,m] of this.osc)o.frequency.setTargetAtTime(f*m,t,.04);
     this.rainS.g.gain.setTargetAtTime(env.rain?.11:0,t,.3);
     const tuned=valve>=0,open=tuned?valve/2:0;
-    this.ef.frequency.setTargetAtTime(240+load*800+rpm*.08+open*1100,t,.05);
-    this.eg.gain.setTargetAtTime((.05+load*.07)*(tuned?.7+open*1.3:1),t,.05);
+    this.ef.frequency.setTargetAtTime(220+load*500+rev*rev*2200+open*1100,t,.05);
+    this.eg.gain.setTargetAtTime((.035+load*.06+rev*.075)*(tuned?.7+open*1.3:1)*cut,t,.015);
     if(!this.tg){
       const x=this.ctx;
       this.turbo=x.createOscillator();this.turbo.type='sine';this.tg=x.createGain();this.tg.gain.value=0;
@@ -3068,7 +3069,9 @@ function hud(){
   if(!manual){const s=selState(player);if(pr.dataset.s!==s){pr.dataset.s=s;pr.innerHTML=[...SELS].map(ch=>ch===s?'<b>'+ch+'</b>':ch).join(' ');}}
   const rpm=manual&&player.gear<1?900+player.thr*3500:manual?900+Math.max(mph<8&&g===1?player.thr*2500:0,mph/GEARS[g]*5900)
     :900+(mph<1?player.thr*2500:(mph-GEARS[g-1]*.6)/(GEARS[g]-GEARS[g-1]*.6)*5600);
-  player.rpm=clamp(rpm,850,6800);
+  /* in P or neutral the engine just revs with your foot */
+  const free=manual?player.gear===0:player.sel==='P'||player.sel==='N';
+  player.rpm=clamp(free?900+player.thr*5200:rpm,850,6800);
   const tuned=player.T.name==='compact';
   if(started)audio.engine(player.rpm,player.cut>0?0:player.thr,Math.abs(vf),player.slip||0,tuned?valve:-1);
   if(tuned&&started){
@@ -3182,7 +3185,7 @@ function drawGate(p,c){
     const g=c.gear,now=g===-1?'R':g?String(g):'N';
     [['1',-1,1],['2',-1,-1],['3',0,1],['4',0,-1],['5',1,1],['6',1,-1],['R',2,-1],['N',0,0]].forEach(([ch,s,f])=>put(ch,ch===now,f*.02,.17+s*sx*.05,1.25,base[1]+.21+f*.045));  /* stood up to face you */
     /* the gear you're in, large, above the wheel */
-    put(now,true,0,.42-base[0],4,base[1]+.42,c.T.st.wind[1]-.3);
+    if(!(g>0&&g<6&&c.rpm>5900&&(time*8)%1<.5))put(now,true,0,.42-base[0],4,base[1]+.42,c.T.st.wind[1]-.3);
   }
   gl.uniform3fv(p.u.uPaint,c.paint);
 }
@@ -3468,6 +3471,7 @@ function xrFrame(t,frameX){
   vrControls(frameX,rig,pose.transform.position,real);
   updateChunks(roadS(player),1);
   advance(real);
+  hud(); /* also works out the revs and drives the engine sound */
   rig=vrRig();
   if(!xrS)return;
   pose.views.forEach((view,i)=>{
